@@ -1,0 +1,29 @@
+name = "evergreen-backend"
+main = "backend/src/index.ts"
+compatibility_date = "2024-12-01"
+
+[env.production]
+name = "evergreen-backend-prod"
+
+# Database (D1)
+[[d1_databases]]
+binding = "evergreen0-db"
+database_name = "evergreen0-db"
+database_id = "ae4f20f2-cd35-47f5-aae8-0341e074e746"
+
+# Storage (R2)
+[[r2_buckets]]
+binding = "PHOTOS_BUCKET"
+bucket_name = "evergreen-photos"
+
+[[r2_buckets]]
+binding = "BACKUP_BUCKET"
+bucket_name = "evergreen-backups"
+
+# Cron jobs (placeholders)
+[triggers]
+crons = []
+
+[vars]
+JWT_SECRET = "CHANGE_ME_LATER"
+
