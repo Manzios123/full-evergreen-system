@@ -2,14 +2,14 @@ name = "evergreen-backend"
 main = "backend/src/index.ts"
 compatibility_date = "2024-12-01"
 
-[env.production]
-name = "evergreen-backend-prod"
+# TOP-LEVEL ENVIRONMENT (for development)
+# These bindings will be used when running locally or without --env flag
 
 # Database (D1)
 [[d1_databases]]
 binding = "evergreen0-db"
 database_name = "evergreen0-db"
-database_id = "ae4f20f2-cd35-47f5-aae8-0341e074e746"
+database_id = "ae4f20f2-cd35-47f5-aae8-0341e074e746" # This is your production DB ID
 
 # Storage (R2)
 [[r2_buckets]]
@@ -20,10 +20,41 @@ bucket_name = "evergreen-photos"
 binding = "BACKUP_BUCKET"
 bucket_name = "evergreen-backups"
 
-# Cron jobs (placeholders)
+# Environment Variables for development
+[vars]
+
+NODE_ENV = "development"
+
+# ============================================================================
+# PRODUCTION ENVIRONMENT
+# ============================================================================
+[env.production]
+name = "evergreen-backend-prod"
+
+# Database (D1) - Production (same or different DB)
+[[env.production.d1_databases]]
+binding = "evergreen0-db"
+database_name = "evergreen0-db"
+database_id = "ae4f20f2-cd35-47f5-aae8-0341e074e746" # Same DB or use a different one for production
+
+# Storage (R2) - Production
+[[env.production.r2_buckets]]
+binding = "PHOTOS_BUCKET"
+bucket_name = "evergreen-photos" # Same bucket or different for production
+
+[[env.production.r2_buckets]]
+binding = "BACKUP_BUCKET"
+bucket_name = "evergreen-backups"
+
+# Environment Variables for production
+[env.production.vars]
+JWT_SECRET = "bOg8)1r*)LGzogC!auCx*HZu%J%ig6@fSb7JjV@ccQcEq1O3u#p!A%)6QdI(LDRg"
+NODE_ENV = "production"
+
+# Cron jobs
 [triggers]
 crons = []
 
-[vars]
-JWT_SECRET = "CHANGE_ME_LATER"
+[env.production.triggers]
+crons = []
 

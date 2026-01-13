@@ -1,0 +1,2 @@
+BEGIN TRANSACTION;
+DELETE FROM [audit_logs];

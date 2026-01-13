@@ -1,0 +1,2 @@
+BEGIN TRANSACTION;
+DELETE FROM [school_pilots];
