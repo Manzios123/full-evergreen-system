@@ -1,6 +1,6 @@
-import { ApiError, ApiResponse } from '@/lib/types';
+import { ApiError } from '@/lib/types'; // Assuming you have this type
 
-const API_BASE_URL = process.env.NEXT_PUBLIC_API_BASE_URL!;
+const API_BASE_URL = process.env.NEXT_PUBLIC_API_BASE_URL || '';
 
 // Extended API request with additional options
 export const apiRequest = async <T>(
@@ -8,6 +8,7 @@ export const apiRequest = async <T>(
   options: RequestInit = {},
   params?: Record<string, any>
 ): Promise<T> => {
+  // Get token from localStorage - using 'token' as per your code
   const token = typeof window !== 'undefined' ? localStorage.getItem('token') : null;
   
   // Construct URL with query parameters
@@ -25,7 +26,6 @@ export const apiRequest = async <T>(
   const headers: HeadersInit = {};
   
   // Only set Content-Type for JSON, not for FormData
-  // Also handle when body is FormData or when we have no body
   if (options.body && !(options.body instanceof FormData)) {
     if (typeof options.body === 'string') {
       headers['Content-Type'] = 'application/json';
@@ -68,14 +68,14 @@ export const apiRequest = async <T>(
         // Clear invalid token
         if (typeof window !== 'undefined') {
           localStorage.removeItem('token');
-          // Optional: Redirect to login page
+          // Optional: Trigger auth refresh or redirect
           // window.location.href = '/login';
         }
       }
       
       throw {
         status: response.status,
-        message: errorData.message || 'An error occurred',
+        message: errorData.error || errorData.message || 'An error occurred',
         errors: errorData.errors,
       } as ApiError;
     }
@@ -111,7 +111,7 @@ export const apiRequest = async <T>(
 
 // Helper methods for common HTTP verbs
 export const api = {
-  get: <T>(endpoint: string, params?: Record<string, any>) =>
+  get: <T>(endpoint: string, params?: Record<string, any>, p0?: any) =>
     apiRequest<T>(endpoint, { method: 'GET' }, params),
 
   post: <T>(endpoint: string, data?: any, params?: Record<string, any>) => {
@@ -141,12 +141,12 @@ export const api = {
   delete: <T>(endpoint: string, params?: Record<string, any>) =>
     apiRequest<T>(endpoint, { method: 'DELETE' }, params),
 
-  // For file uploads (legacy method - can use post instead)
-  upload: <T>(endpoint: string, formData: FormData) =>
+  // For file uploads
+  upload: <T>(endpoint: string, formData: FormData, params?: Record<string, any>) =>
     apiRequest<T>(endpoint, {
       method: 'POST',
       body: formData,
-    }),
+    }, params),
 };
 
 // Token management helper functions

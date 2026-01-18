@@ -1,254 +1,352 @@
 // components/surveys/survey-form.tsx
-import { useState } from 'react';
-import { useForm } from 'react-hook-form';
-import { zodResolver } from '@hookform/resolvers/zod';
-import * as z from 'zod';
-import Button from '@/components/ui/button';
-import { Card } from '@/components/ui/card';
-import Input from '@/components/ui/form/input';
-import Textarea from '@/components/ui/form/textarea';
-import Select from '@/components/ui/form/select';
-import { Checkbox } from '@/components/ui/checkbox';
-import { Progress } from '@/components/ui/proggress';
-import Alert from '@/components/ui/alert';
-import { useApiMutation } from '@/lib/hooks/use-api';
-import { Survey, SurveyQuestion, SurveyTemplate } from '@/lib/types';
-import { api } from '@/lib/api/api'; // This should be '@/lib/api/api' or '@/lib/api'
+'use client';
 
-// Note: If @/lib/api doesn't exist, we need to check the correct import path
-// Based on your project structure, it might be '@/lib/api/api'
+import { useState, useEffect } from 'react';
+import Button from '@/components/ui/button';
+import Alert from '@/components/ui/alert';
+import { api } from '@/lib/api/api';
+import { useRouter } from 'next/navigation';
 
 interface SurveyFormProps {
-  survey: Survey;
-  onComplete?: () => void;
+  survey: any;
+  onComplete: () => void;
+  assignmentId: string;
+  surveyType: string;
 }
 
-// Fixed: z.record() with proper key and value types
-const surveySchema = z.object({
-  responses: z.record(z.string(), z.any()),
-});
-
-type SurveyFormData = z.infer<typeof surveySchema>;
-
-export function SurveyForm({ survey, onComplete }: SurveyFormProps) {
-  const [currentSection, setCurrentSection] = useState(0);
+export function SurveyForm({ survey, onComplete, assignmentId, surveyType }: SurveyFormProps) {
+  const router = useRouter();
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [isInitialized, setIsInitialized] = useState(false);
+  const [error, setError] = useState<string | null>(null);
   
-  const {
-    register,
-    handleSubmit,
-    formState: { errors },
-    watch,
-    setValue,
-  } = useForm<SurveyFormData>({
-    resolver: zodResolver(surveySchema),
-  });
+  // For student surveys, track aggregated responses
+  const [totalStudents, setTotalStudents] = useState<number>(0);
+  const [responses, setResponses] = useState<Record<string, any>>({});
 
-  // Using api.post directly since there's no api.surveys namespace
-  const submitMutation = useApiMutation(
-    (data: SurveyFormData) => api.post(`/surveys/${survey.id}/responses`, data)
-  );
-
-  // Get questions from survey template
-  const questions = survey.template?.questions || [];
-  
-  // Group questions by section (if available)
-  const sections = questions.reduce((acc: Record<string, SurveyQuestion[]>, question: SurveyQuestion) => {
-    // Note: SurveyQuestion type doesn't have 'section' field
-    // We'll use 'General' as default or add section to SurveyQuestion type
-    const section = 'section' in question ? (question as any).section || 'General' : 'General';
-    if (!acc[section]) {
-      acc[section] = [];
+  useEffect(() => {
+    console.log('SurveyForm received:', { 
+      survey, 
+      assignmentId, 
+      surveyType,
+      hasQuestions: survey?.template?.questions?.length || survey?.questions?.length 
+    });
+    
+    const questions = getQuestions();
+    if (questions.length > 0 && !isInitialized) {
+      const initialResponses: Record<string, any> = {};
+      questions.forEach((question: any) => {
+        initialResponses[question.id] = '';
+      });
+      setResponses(initialResponses);
+      setIsInitialized(true);
     }
-    acc[section].push(question);
-    return acc;
-  }, {} as Record<string, SurveyQuestion[]>);
+  }, [survey, isInitialized, assignmentId, surveyType]);
 
-  const sectionKeys = Object.keys(sections);
-  const progress = sectionKeys.length > 0 ? ((currentSection + 1) / sectionKeys.length) * 100 : 0;
-
-  const handleNext = () => {
-    if (currentSection < sectionKeys.length - 1) {
-      setCurrentSection(currentSection + 1);
+  const getQuestions = () => {
+    if (!survey) return [];
+    
+    if (survey.template?.questions) {
+      return survey.template.questions;
+    } else if (survey.questions) {
+      return survey.questions;
+    } else if (Array.isArray(survey)) {
+      return survey;
     }
+    return [];
   };
 
-  const handlePrevious = () => {
-    if (currentSection > 0) {
-      setCurrentSection(currentSection - 1);
-    }
-  };
+  const questions = getQuestions();
 
-  const onSubmit = async (data: SurveyFormData) => {
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
     setIsSubmitting(true);
+    setError(null);
+
     try {
-      await submitMutation.mutateAsync(data);
-      if (onComplete) onComplete();
-    } catch (error) {
-      console.error('Failed to submit survey:', error);
+      // Additional validation for student surveys
+      if (surveyType === 'student') {
+        if (totalStudents <= 0 || totalStudents > 100) {
+          setError('Please enter a valid number of students (1-100).');
+          setIsSubmitting(false);
+          return;
+        }
+      }
+
+      // Validate required questions
+      const requiredQuestions = questions.filter((q: any) => q.is_required);
+      const missingRequired = requiredQuestions.filter((q: any) => {
+        const response = responses[q.id];
+        return response === undefined || response === null || response === '' || (Array.isArray(response) && response.length === 0);
+      });
+      
+      if (missingRequired.length > 0) {
+        setError(`Please answer all required questions: ${missingRequired.map((q: any, index: number) => questions.indexOf(q) + 1).join(', ')}`);
+        setIsSubmitting(false);
+        return;
+      }
+
+      // Prepare final responses
+      let finalResponses = { ...responses };
+      if (surveyType === 'student' && totalStudents > 0) {
+        finalResponses.total_students = totalStudents;
+      }
+
+      // Submit response
+      const payload = {
+        assignment_id: assignmentId,
+        responses: finalResponses
+      };
+
+      console.log('Submitting survey payload:', payload);
+
+      const result = await api.post('/survey-assignments/submit-response', payload);
+      
+      console.log('Survey submitted successfully:', result);
+      
+      // Call onComplete which will refresh the page and redirect
+      onComplete();
+      
+    } catch (err: any) {
+      console.error('Survey submission error:', err);
+      
+      let errorMessage = 'Failed to submit survey. Please try again.';
+      
+      if (err.response) {
+        try {
+          const errorData = await err.response.json();
+          errorMessage = errorData.message || errorData.error || errorMessage;
+        } catch (parseError) {
+          errorMessage = err.message || errorMessage;
+        }
+      } else if (err.message) {
+        errorMessage = err.message;
+      }
+      
+      setError(errorMessage);
     } finally {
       setIsSubmitting(false);
     }
   };
 
-  const currentQuestions = sections[sectionKeys[currentSection]] || [];
+  const renderQuestionField = (question: any, index: number) => {
+    const value = responses[question.id] || '';
 
-  return (
-    <div className="space-y-6">
-      {/* Progress */}
-      <div className="space-y-2">
-        <div className="flex justify-between text-sm text-gray-600">
-          <span>
-            Section {currentSection + 1} of {sectionKeys.length}
-          </span>
-          <span>{Math.round(progress)}%</span>
-        </div>
-        <Progress value={progress} />
-      </div>
+    switch (question.question_type) {
+      case 'agree_disagree_unsure':
+        return (
+          <div className="space-y-3">
+            <div className="flex flex-wrap gap-4">
+              <label className="inline-flex items-center">
+                <input
+                  type="radio"
+                  name={`question-${question.id}`}
+                  value="agree"
+                  checked={value === 'agree'}
+                  onChange={(e) => setResponses({...responses, [question.id]: e.target.value})}
+                  className="h-4 w-4 text-blue-600"
+                  disabled={isSubmitting}
+                  required={question.is_required}
+                />
+                <span className="ml-2">Agree (Ndabyemera)</span>
+              </label>
+              <label className="inline-flex items-center">
+                <input
+                  type="radio"
+                  name={`question-${question.id}`}
+                  value="disagree"
+                  checked={value === 'disagree'}
+                  onChange={(e) => setResponses({...responses, [question.id]: e.target.value})}
+                  className="h-4 w-4 text-blue-600"
+                  disabled={isSubmitting}
+                  required={question.is_required}
+                />
+                <span className="ml-2">Disagree (Simbyemera)</span>
+              </label>
+              <label className="inline-flex items-center">
+                <input
+                  type="radio"
+                  name={`question-${question.id}`}
+                  value="unsure"
+                  checked={value === 'unsure'}
+                  onChange={(e) => setResponses({...responses, [question.id]: e.target.value})}
+                  className="h-4 w-4 text-blue-600"
+                  disabled={isSubmitting}
+                  required={question.is_required}
+                />
+                <span className="ml-2">Unsure (Simbizi neza)</span>
+              </label>
+            </div>
+          </div>
+        );
 
-      {/* Current Section */}
-      <Card>
-        <form onSubmit={handleSubmit(onSubmit)} className="space-y-6">
+      case 'scale_1_10':
+        return (
+          <div className="space-y-3">
+            <div className="flex items-center justify-between text-sm text-gray-500 mb-2">
+              <span>1 (Extremely)</span>
+              <span>10 (Not at all)</span>
+            </div>
+            <div className="flex justify-between px-4">
+              {[1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map(num => (
+                <label key={num} className="inline-flex flex-col items-center">
+                  <input
+                    type="radio"
+                    name={`question-${question.id}`}
+                    value={num}
+                    checked={value === num}
+                    onChange={(e) => setResponses({...responses, [question.id]: parseInt(e.target.value)})}
+                    className="h-4 w-4 text-blue-600"
+                    disabled={isSubmitting}
+                    required={question.is_required}
+                  />
+                  <span className="text-xs mt-1">{num}</span>
+                </label>
+              ))}
+            </div>
+          </div>
+        );
+
+      case 'text':
+      default:
+        return (
           <div>
-            <h2 className="text-lg font-semibold text-gray-900">
-              {sectionKeys[currentSection] || 'Survey Questions'}
-            </h2>
-            <p className="text-sm text-gray-500 mt-1">
-              Please answer all questions in this section
+            <textarea
+              value={value}
+              onChange={(e) => setResponses({...responses, [question.id]: e.target.value})}
+              className="w-full h-32 px-3 py-2 border border-gray-300 rounded-md shadow-sm focus:outline-none focus:ring-blue-500 focus:border-blue-500"
+              placeholder="Enter your response here..."
+              disabled={isSubmitting}
+              required={question.is_required}
+              rows={4}
+            />
+            <p className="text-xs text-gray-500 mt-1">
+              Please provide a detailed response.
             </p>
           </div>
+        );
+    }
+  };
 
-          <div className="space-y-6">
-            {currentQuestions.map((question: SurveyQuestion) => (
-              <div key={question.id} className="space-y-3">
-                <label className="block text-sm font-medium text-gray-900">
-                  {question.question} {/* Changed from question.text to question.question */}
-                  {question.required && (
-                    <span className="text-red-500 ml-1">*</span>
-                  )}
-                </label>
-                
-                {question.type === 'text' && (
-                  <Input
-                    {...register(`responses.${question.id}`)}
-                    placeholder={question.placeholder || "Type your answer here..."}
-                    error={errors.responses?.[question.id]?.message as string}
-                  />
-                )}
+  // Check if we have questions
+  if (!questions || questions.length === 0) {
+    return (
+      <div className="text-center p-8">
+        <Alert
+          type="warning"
+          title="No questions available"
+        >
+          <p>This survey doesn't have any questions configured.</p>
+        </Alert>
+        <Button
+          onClick={() => router.push('/volunteer/surveys/volunteer')}
+          variant="outline"
+          className="mt-4"
+        >
+          Back to Surveys
+        </Button>
+      </div>
+    );
+  }
 
-                {question.type === 'textarea' && (
-                  <Textarea
-                    {...register(`responses.${question.id}`)}
-                    rows={4}
-                    placeholder={question.placeholder || "Provide detailed feedback..."}
-                    error={errors.responses?.[question.id]?.message as string}
-                  />
-                )}
+  return (
+    <form onSubmit={handleSubmit} className="space-y-8">
+      {error && (
+        <Alert
+          type="error"
+          title="Submission Error"
+        >
+          {error}
+        </Alert>
+      )}
 
-                {question.type === 'select' && (
-                  <Select
-                    {...register(`responses.${question.id}`)}
-                    options={question.options?.map((opt: string) => ({
-                      value: opt,
-                      label: opt,
-                    })) || []}
-                    error={errors.responses?.[question.id]?.message as string}
-                  />
-                )}
-
-                {question.type === 'radio' && (
-                  <div className="space-y-2">
-                    {question.options?.map((option: string) => (
-                      <label key={option} className="flex items-center">
-                        <input
-                          type="radio"
-                          {...register(`responses.${question.id}`)}
-                          value={option}
-                          className="h-4 w-4 text-green-600 border-gray-300"
-                        />
-                        <span className="ml-2 text-sm text-gray-900">
-                          {option}
-                        </span>
-                      </label>
-                    ))}
-                  </div>
-                )}
-
-                {question.type === 'checkbox' && (
-                  <div className="space-y-2">
-                    {question.options?.map((option: string) => (
-                      <div key={option} className="flex items-center">
-                        <Checkbox
-                          id={`${question.id}-${option}`}
-                          checked={(watch(`responses.${question.id}`) as string[] || []).includes(option)}
-                          onChange={(checked) => {
-                            const current = (watch(`responses.${question.id}`) as string[] || []);
-                            const newValue = checked
-                              ? [...current, option]
-                              : current.filter((v: string) => v !== option);
-                            setValue(`responses.${question.id}`, newValue);
-                          }}
-                        />
-                        <label
-                          htmlFor={`${question.id}-${option}`}
-                          className="ml-2 text-sm text-gray-900"
-                        >
-                          {option}
-                        </label>
-                      </div>
-                    ))}
-                  </div>
-                )}
-
-                {/* Note: SurveyQuestion type doesn't have helpText in your types
-                    If you need helpText, add it to the SurveyQuestion type */}
-              </div>
-            ))}
-          </div>
-
-          {submitMutation.error && (
-            <Alert
-              type="error"
-              title="Submission failed"
-              children={submitMutation.error.message}
+      {/* Student survey specific fields */}
+      {surveyType === 'student' && (
+        <div className="bg-blue-50 border border-blue-200 p-4 rounded-lg">
+          <h3 className="font-medium text-blue-900 mb-2">Student Survey Information</h3>
+          <div className="mb-4">
+            <label className="block text-sm font-medium text-gray-700 mb-1">
+              Total Number of Students
+            </label>
+            <input
+              type="number"
+              min="1"
+              max="100"
+              value={totalStudents}
+              onChange={(e) => setTotalStudents(parseInt(e.target.value) || 0)}
+              className="w-full px-3 py-2 border border-gray-300 rounded-md shadow-sm focus:outline-none focus:ring-blue-500 focus:border-blue-500"
+              required={surveyType === 'student'}
+              disabled={isSubmitting}
             />
-          )}
-
-          {/* Navigation Buttons */}
-          <div className="flex justify-between pt-6 border-t">
-            <div>
-              {currentSection > 0 && (
-                <Button
-                  type="button"
-                  variant="outline"
-                  onClick={handlePrevious}
-                >
-                  Previous
-                </Button>
-              )}
-            </div>
-            <div className="flex space-x-3">
-              {currentSection < sectionKeys.length - 1 ? (
-                <Button
-                  type="button"
-                  variant="default" // Changed from "primary" to "default"
-                  onClick={handleNext}
-                >
-                  Next Section
-                </Button>
-              ) : (
-                <Button
-                  type="submit"
-                  variant="default" // Changed from "primary" to "default"
-                  loading={isSubmitting}
-                >
-                  Submit Survey
-                </Button>
-              )}
-            </div>
+            <p className="text-xs text-gray-500 mt-1">
+              Enter the total number of students who participated in this activity.
+            </p>
           </div>
-        </form>
-      </Card>
-    </div>
+          <div className="text-sm text-blue-700 bg-blue-100 p-3 rounded">
+            <p className="font-medium mb-1">Instructions:</p>
+            <ul className="list-disc pl-5 space-y-1">
+              <li>For each question below, enter the aggregated results from all students.</li>
+              <li>For agree/disagree questions, enter the counts for each option.</li>
+              <li>For text questions, summarize the common responses from students.</li>
+            </ul>
+          </div>
+        </div>
+      )}
+
+      {/* Survey questions */}
+      {questions.map((question: any, index: number) => (
+        <div key={question.id || index} className="border border-gray-200 rounded-lg p-6">
+          <div className="mb-4">
+            <div className="flex items-start mb-2">
+              <span className="bg-gray-100 text-gray-800 text-sm font-medium px-2.5 py-0.5 rounded mr-2">
+                {index + 1}
+              </span>
+              <label className="block text-base font-medium text-gray-900">
+                {question.question_text}
+                {question.is_required && <span className="text-red-500 ml-1">*</span>}
+              </label>
+            </div>
+            {question.is_required && (
+              <p className="text-sm text-gray-500 mb-3">This question is required</p>
+            )}
+            {renderQuestionField(question, index)}
+          </div>
+        </div>
+      ))}
+
+      <div className="flex flex-col sm:flex-row justify-between items-center pt-8 border-t">
+        <div className="mb-4 sm:mb-0">
+          <p className="text-sm text-gray-500">
+            {questions.filter((q: any) => q.is_required).length} required questions
+          </p>
+        </div>
+        <div className="flex space-x-3">
+          <Button
+            type="button"
+            variant="outline"
+            onClick={() => router.push('/volunteer/surveys/volunteer')}
+            disabled={isSubmitting}
+            className="px-6"
+          >
+            Cancel
+          </Button>
+          <Button
+            type="submit"
+            variant="default"
+            disabled={isSubmitting}
+            className="px-8 min-w-32"
+          >
+            {isSubmitting ? (
+              <>
+                <span className="animate-spin rounded-full h-4 w-4 border-b-2 border-white mr-2"></span>
+                Submitting...
+              </>
+            ) : (
+              'Submit Survey'
+            )}
+          </Button>
+        </div>
+      </div>
+    </form>
   );
 }

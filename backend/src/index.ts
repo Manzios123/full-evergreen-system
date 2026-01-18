@@ -1,5 +1,4 @@
-// backend/src/index.ts
-// Remove the triple-slash reference and use imports instead
+// backend/src/index.ts - UPDATED VERSION
 
 import { handleAuthRoutes } from './auth/auth.routes';
 import { protectedRoutes } from './routes/protected';
@@ -10,12 +9,12 @@ import { handleReportRoutes } from './reports/report.routes';
 import { handleCommentRoutes } from './comments/comment.routes';
 
 // Phase 6 imports
+import { handleSurveyAssignmentRoutes } from './routes/phase6/survey-assignment.routes';
 import { handlePilotRoutes } from './routes/phase6/pilot.routes';
 import { handleActivityTemplateRoutes } from './routes/phase6/activity-template.routes';
 import { handlePhase6ActivityRoutes } from './routes/phase6/activity.routes';
 import { handleSurveyTemplateRoutes } from './routes/phase6/survey-template.routes';
 import { handleSurveyResponseRoutes } from './routes/phase6/survey-response.routes';
-import { handlePhotoRoutes } from './routes/phase6/photo.routes';
 import { handleExportRoutes } from './routes/phase6/export.routes';
 import { handleSchoolRoutes } from './routes/phase6/school.routes';
 import { handleDashboardRoutes } from './routes/phase6/dashboard.routes';
@@ -30,8 +29,8 @@ export type { Env };
 function withCors(response: Response): Response {
   const newHeaders = new Headers(response.headers);
   newHeaders.set('Access-Control-Allow-Origin', '*');
-  newHeaders.set('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
-  newHeaders.set('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+  newHeaders.set('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS, PATCH');
+  newHeaders.set('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-File-Id');
   
   return new Response(response.body, {
     status: response.status,
@@ -52,14 +51,21 @@ export default {
       return new Response(null, {
         headers: {
           'Access-Control-Allow-Origin': '*',
-          
-          'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, OPTIONS',
-          'Access-Control-Allow-Headers': 'Content-Type, Authorization',
-          
+          'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, OPTIONS, PATCH',
+          'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-File-Id',
         }
       });
     }
 
+    // ==================== MEDIA ROUTES (NEW) ====================
+    // Handle media upload/download first
+    if (path.startsWith('/api/media') || path.match(/^\/api\/activities\/[^\/]+\/media\/?$/)) {
+      // Import media routes dynamically to avoid circular dependencies
+      const { handleMediaRoutes } = await import('./routes/phase6/media.routes');
+      console.log(`Routing to handleMediaRoutes: ${path}`);
+      const response = await handleMediaRoutes(req, env);
+      return response ? withCors(response) : withCors(new Response('Media route not found', { status: 404 }));
+    }
 
     // SCHOOL ROUTES
     if (path.startsWith('/api/schools')) {
@@ -76,6 +82,20 @@ export default {
     // PROTECTED ROUTES
     const protectedResponse = await protectedRoutes(req, env);
     if (protectedResponse) return withCors(protectedResponse);
+
+    // ==================== LEGACY PHOTO ROUTES (KEEP FOR COMPATIBILITY) ====================
+    // Handle legacy photo endpoints (but not /media endpoints which are handled above)
+    if (path.startsWith('/api/photos') && !path.includes('/media')) {
+      try {
+        const { handlePhotoRoutes } = await import('./routes/phase6/photo.routes');
+        console.log(`Routing to handlePhotoRoutes: ${path}`);
+        const response = await handlePhotoRoutes(req, env);
+        return response ? withCors(response) : withCors(new Response('Photo route not found', { status: 404 }));
+      } catch (error) {
+        console.error('Error loading photo routes:', error);
+        return withCors(new Response('Photo route handler not available', { status: 500 }));
+      }
+    }
 
     // Phase 6: PILOTS (admin only)
     if (path.startsWith('/api/pilots')) {
@@ -95,17 +115,15 @@ export default {
       return response ? withCors(response) : withCors(new Response('Survey template route not found', { status: 404 }));
     }
 
+    if (path.startsWith('/api/survey-assignments')) {
+      const response = await handleSurveyAssignmentRoutes(req, env);
+      return response ? withCors(response) : withCors(new Response('Survey assignment route not found', { status: 404 }));
+    }
+
     // Phase 6: SURVEY RESPONSES
     if (path.startsWith('/api/survey-responses')) {
       const response = await handleSurveyResponseRoutes(req, env);
       return response ? withCors(response) : withCors(new Response('Survey response route not found', { status: 404 }));
-    }
-
-    // Phase 6: PHOTOS
-    if ((path.startsWith('/api/activities/') && path.includes('/photos')) || 
-        path.startsWith('/api/photos/')) {
-      const response = await handlePhotoRoutes(req, env);
-      return response ? withCors(response) : withCors(new Response('Photo route not found', { status: 404 }));
     }
 
     // Phase 6: EXPORTS
@@ -120,17 +138,17 @@ export default {
       return response ? withCors(response) : withCors(new Response('Dashboard route not found', { status: 404 }));
     }
 
-    // ACTIVITY ROUTES - Handle Phase 6 first, then legacy
+    // ==================== ACTIVITY ROUTES ====================
     if (path.startsWith('/api/activities')) {
-      // Check if this is a submit route first (needs to go to approval handler)
+      // First try Phase 6 activity handler (handles most routes)
+      const phase6Response = await handlePhase6ActivityRoutes(req, env);
+      if (phase6Response) return withCors(phase6Response);
+      
+      // For submit endpoint, try approval handler
       if (path.match(/^\/api\/activities\/[^\/]+\/submit$/)) {
         const approvalResponse = await handleApprovalRoutes(req, env);
         if (approvalResponse) return withCors(approvalResponse);
       }
-      
-      // Try Phase 6 activity handler first
-      const phase6Response = await handlePhase6ActivityRoutes(req, env);
-      if (phase6Response) return withCors(phase6Response);
       
       // Fall back to legacy activity handler
       const legacyResponse = await handleActivityRoutes(req, env);

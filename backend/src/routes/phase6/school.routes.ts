@@ -1,4 +1,4 @@
-// Create backend/src/routes/phase6/school.routes.ts
+// backend/src/routes/phase6/school.routes.ts - UPDATED VERSION
 import { authenticateAndAuthorize } from '../../utils/auth-helper';
 
 export async function handleSchoolRoutes(req: Request, env: any): Promise<Response | null> {
@@ -9,7 +9,7 @@ export async function handleSchoolRoutes(req: Request, env: any): Promise<Respon
   // GET /api/schools - List schools
   if (path === '/api/schools' && method === 'GET') {
     try {
-      const auth = await authenticateAndAuthorize(req, env, ['admin', 'coordinator']);
+      const auth = await authenticateAndAuthorize(req, env, ['admin', 'coordinator', 'volunteer']); // Added volunteer
       if (auth.errorResponse) return auth.errorResponse;
       
       const { user } = auth;
@@ -23,6 +23,8 @@ export async function handleSchoolRoutes(req: Request, env: any): Promise<Respon
           s.province,
           s.district,
           s.address,
+          s.city,
+          s.state,
           s.pilot_id,
           s.created_at,
           s.updated_at,
@@ -58,12 +60,21 @@ export async function handleSchoolRoutes(req: Request, env: any): Promise<Respon
         .bind(...params)
         .all();
       
-      return new Response(JSON.stringify(schools.results), {
+      // FIX: Return wrapped response like pilots endpoint
+      return new Response(JSON.stringify({ 
+        success: true,
+        data: schools.results,
+        count: schools.results.length,
+        message: schools.results.length > 0 ? 'Schools retrieved successfully' : 'No schools found'
+      }), {
         status: 200,
         headers: { 'Content-Type': 'application/json' }
       });
-    } catch (error) {
-      return new Response(JSON.stringify({ error: error.message }), {
+    } catch (error: any) {
+      return new Response(JSON.stringify({ 
+        success: false,
+        error: error.message || 'Failed to fetch schools'
+      }), {
         status: 500,
         headers: { 'Content-Type': 'application/json' }
       });
@@ -83,6 +94,7 @@ export async function handleSchoolRoutes(req: Request, env: any): Promise<Respon
       
       if (!name || !pilot_id) {
         return new Response(JSON.stringify({ 
+          success: false,  // FIX: Add success field
           error: 'Name and pilot_id are required' 
         }), {
           status: 400,
@@ -99,6 +111,7 @@ export async function handleSchoolRoutes(req: Request, env: any): Promise<Respon
         
         if (!userPilot || userPilot.pilot_id !== pilot_id) {
           return new Response(JSON.stringify({ 
+            success: false,  // FIX: Add success field
             error: 'Coordinator can only create schools for their own pilot' 
           }), {
             status: 403,
@@ -123,12 +136,20 @@ export async function handleSchoolRoutes(req: Request, env: any): Promise<Respon
         .bind(schoolId)
         .first();
       
-      return new Response(JSON.stringify(school), {
+      // FIX: Return wrapped response
+      return new Response(JSON.stringify({ 
+        success: true,
+        data: school,
+        message: 'School created successfully'
+      }), {
         status: 201,
         headers: { 'Content-Type': 'application/json' }
       });
-    } catch (error) {
-      return new Response(JSON.stringify({ error: error.message }), {
+    } catch (error: any) {
+      return new Response(JSON.stringify({ 
+        success: false,
+        error: error.message || 'Failed to create school'
+      }), {
         status: 500,
         headers: { 'Content-Type': 'application/json' }
       });

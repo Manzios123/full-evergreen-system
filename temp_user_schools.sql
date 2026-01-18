@@ -1,2 +1,0 @@
-BEGIN TRANSACTION;
-DELETE FROM [user_schools];

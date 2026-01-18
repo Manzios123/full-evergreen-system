@@ -5,7 +5,7 @@
 # CONFIGURATION
 # ============================================
 
-$global:BaseUrl = "http://127.0.0.1:8787"
+$global:BaseUrl = "https://evergreen-backend-prod.manzisamuel876.workers.dev"
 $global:AuthToken = $null
 $global:CurrentUser = $null
 $global:TestData = @{
@@ -103,17 +103,6 @@ function Invoke-ApiRequest {
         $headers["Authorization"] = "Bearer $global:AuthToken"
     }
     
-    # Prepare request parameters
-    $params = @{
-        Method = $Method
-        Uri = $url
-        Headers = $headers
-    }
-    
-    if ($Body) {
-        $params.Body = ($Body | ConvertTo-Json -Depth 10)
-    }
-    
     try {
         Write-Colored "`n[$Method] $url" $Colors.Info
         
@@ -122,33 +111,30 @@ function Invoke-ApiRequest {
             Write-Colored ($Body | ConvertTo-Json -Depth 10) $Colors.Prompt
         }
         
-        $response = Invoke-RestMethod @params -ErrorAction Stop
+        # Use SkipHttpErrorCheck to handle errors manually
+        $response = Invoke-RestMethod -Method $Method -Uri $url -Headers $headers `
+            -Body ($Body ? ($Body | ConvertTo-Json -Depth 10) : $null) `
+            -ErrorAction SilentlyContinue `
+            -StatusCodeVariable statusCode `
+            -ResponseHeadersVariable responseHeaders
         
-        Write-Colored "`nResponse Status: SUCCESS" $Colors.Success
-        Write-Colored "Response Data:" $Colors.Success
-        
-        # Pretty print JSON response
-        $formattedResponse = $response | ConvertTo-Json -Depth 10
-        Write-Colored $formattedResponse $Colors.Success
-        
-        return $response
-    }
-    catch {
-        $errorDetails = $_.Exception.Response
-        if ($errorDetails) {
-            $reader = New-Object System.IO.StreamReader($errorDetails.GetResponseStream())
-            $reader.BaseStream.Position = 0
-            $reader.DiscardBufferedData()
-            $errorBody = $reader.ReadToEnd() | ConvertFrom-Json
-            
-            Write-Colored "`nResponse Status: ERROR ($($errorDetails.StatusCode))" $Colors.Error
-            Write-Colored "Error Details:" $Colors.Error
-            Write-Colored ($errorBody | ConvertTo-Json -Depth 10) $Colors.Error
+        if ($statusCode -ge 200 -and $statusCode -lt 300) {
+            Write-Colored "`nResponse Status: SUCCESS ($statusCode)" $Colors.Success
+            Write-Colored "Response Data:" $Colors.Success
+            $formattedResponse = $response | ConvertTo-Json -Depth 10
+            Write-Colored $formattedResponse $Colors.Success
+            return $response
         }
         else {
-            Write-Colored "`nRequest failed: $($_.Exception.Message)" $Colors.Error
+            Write-Colored "`nResponse Status: ERROR ($statusCode)" $Colors.Error
+            Write-Colored "Error Details:" $Colors.Error
+            $formattedResponse = $response | ConvertTo-Json -Depth 10
+            Write-Colored $formattedResponse $Colors.Error
+            return $null
         }
-        
+    }
+    catch {
+        Write-Colored "`nRequest failed: $($_.Exception.Message)" $Colors.Error
         return $null
     }
 }
@@ -271,16 +257,269 @@ function Invoke-Login {
     pause
 }
 
-function Invoke-Register {
-    Show-Header
-    Write-Colored "REGISTER NEW USER" $Colors.SubHeader
+function Invoke-AssignPreSurveyToAllVolunteers {
+     Show-Header
+    Write-Colored "ASSIGN PRE-SURVEY TO ALL VOLUNTEERS (FIXED)" $Colors.SubHeader
     Write-Host ""
     
+    if (-not $global:AuthToken) {
+        Write-Colored "Login required!" $Colors.Warning
+        pause
+        return
+    }
+    
+    $pilotId = Prompt-Input -Message "Pilot ID" -Default "8172a27b-e81c-42ad-8dde-56a6020b9b22"
+    
+    Write-Colored "`nUsing direct API call method..." $Colors.Info
+    
+    # Build the request
+    $body = @{
+        pilot_id = $pilotId
+    }
+    
+    Write-Colored "Sending request to bulk-assign-pre endpoint..." $Colors.Info
+    
+    # Use the direct API call
+    $response = Invoke-ApiRequest -Method POST -Endpoint "/api/survey-assignments/bulk-assign-pre" -Body $body
+    
+    if ($response) {
+        Write-Colored "`n✅ BULK ASSIGNMENT COMPLETE" $Colors.Success
+        Write-Colored "=================================" $Colors.Success
+        
+        if ($response.message) {
+            Write-Colored "Message: $($response.message)" $Colors.Info
+        }
+        
+        if ($response.assigned -ne $null) {
+            Write-Colored "Assigned to new volunteers: $($response.assigned)" $Colors.Info
+        }
+        
+        if ($response.already_assigned -ne $null) {
+            Write-Colored "Already assigned (skipped): $($response.already_assigned)" $Colors.Info
+        }
+        
+        if ($response.errors -ne $null) {
+            $color = if($response.errors -gt 0){$Colors.Error}else{$Colors.Success}
+            Write-Colored "Errors: $($response.errors)" -Color $color
+        }
+        
+        if ($response.due_date) {
+            Write-Colored "Due Date: $($response.due_date)" $Colors.Info
+        }
+    }
+    
+    pause
+}
+
+function Invoke-ManualIndividualAssignment {
+    Show-Header
+    Write-Colored "MANUAL INDIVIDUAL SURVEY ASSIGNMENT" $Colors.SubHeader
+    Write-Host ""
+    
+    if (-not $global:AuthToken) {
+        Write-Colored "Login required!" $Colors.Warning
+        pause
+        return
+    }
+    
+    $volunteerId = Prompt-Input -Message "Volunteer User ID" -Default $global:TestData.UserId
+    $pilotId = Prompt-Input -Message "Pilot ID" -Default $global:TestData.PilotId
+    
+    Write-Colored "`n1. Auto-assign pre-survey (with student surveys)" $Colors.Info
+    Write-Colored "2. Manual post-survey assignment" $Colors.Info
+    Write-Colored "3. Assign student survey to pilot" $Colors.Info
+    
+    $choice = Read-Host "`nSelect assignment type"
+    
+    switch ($choice) {
+        "1" {
+            $body = @{
+                volunteer_id = $volunteerId
+                pilot_id = $pilotId
+            }
+            Write-Colored "`nAuto-assigning pre-survey..." $Colors.Info
+            $response = Invoke-ApiRequest -Method POST -Endpoint "/api/survey-assignments/auto-assign-pre" -Body $body
+            
+            if ($response) {
+                Write-Colored "✅ Pre-survey assigned successfully!" $Colors.Success
+                Write-Colored "Assignment ID: $($response.assignment_id)" $Colors.Info
+                Write-Colored "Due Date: $($response.due_date)" $Colors.Info
+                if ($response.student_assignment_ids.Count -gt 0) {
+                    Write-Colored "Student assignments also created." $Colors.Info
+                }
+            }
+        }
+        "2" {
+            $dueDays = Read-Host "Due in how many days? [7]"
+            if ([string]::IsNullOrEmpty($dueDays)) { $dueDays = 7 }
+            
+            $body = @{
+                volunteer_id = $volunteerId
+                pilot_id = $pilotId
+                due_date_days = [int]$dueDays
+            }
+            
+            Write-Colored "`nAssigning post-survey..." $Colors.Info
+            $response = Invoke-ApiRequest -Method POST -Endpoint "/api/survey-assignments/manual-assign-post" -Body $body
+            
+            if ($response) {
+                Write-Colored "✅ Post-survey assigned successfully!" $Colors.Success
+                Write-Colored "Assignment ID: $($response.assignment_id)" $Colors.Info
+                Write-Colored "Due Date: $($response.due_date)" $Colors.Info
+            }
+        }
+        "3" {
+            $templateId = Prompt-Input -Message "Student Survey Template ID" -Default "student_pre_template_001"
+            $dueDays = Read-Host "Due in how many days? [7]"
+            if ([string]::IsNullOrEmpty($dueDays)) { $dueDays = 7 }
+            
+            $body = @{
+                pilot_id = $pilotId
+                survey_template_id = $templateId
+                due_date_days = [int]$dueDays
+            }
+            
+            Write-Colored "`nAssigning student survey to pilot..." $Colors.Info
+            $response = Invoke-ApiRequest -Method POST -Endpoint "/api/survey-assignments/assign-student" -Body $body
+            
+            if ($response) {
+                Write-Colored "✅ Student survey assigned to pilot successfully!" $Colors.Success
+                Write-Colored "Assignment ID: $($response.assignment_id)" $Colors.Info
+                Write-Colored "Due Date: $($response.due_date)" $Colors.Info
+            }
+        }
+        default {
+            Write-Colored "Invalid selection!" $Colors.Error
+        }
+    }
+    
+    pause
+}
+
+function Invoke-AutoAssignOnJoin {
+    Show-Header
+    Write-Colored "AUTO-ASSIGN ON PILOT JOIN" $Colors.SubHeader
+    Write-Host ""
+    
+    $volunteerId = Prompt-Input -Message "Volunteer User ID (who just joined)" -Default $global:TestData.UserId
+    $pilotId = Prompt-Input -Message "Pilot ID they joined" -Default $global:TestData.PilotId
+    
+    $body = @{
+        volunteer_id = $volunteerId
+        pilot_id = $pilotId
+    }
+    
+    Write-Colored "`nAuto-assigning surveys to new volunteer..." $Colors.Info
+    $response = Invoke-ApiRequest -Method POST -Endpoint "/api/survey-assignments/auto-assign-on-join" -Body $body
+    
+    if ($response) {
+        Write-Colored "✅ Surveys auto-assigned on join!" $Colors.Success
+        Write-Colored "Assignment ID: $($response.assignment_id)" $Colors.Info
+        Write-Colored "Due Date: $($response.due_date)" $Colors.Info
+    }
+    
+    pause
+}
+
+function Invoke-Register {
+    Show-Header
+    Write-Colored "REGISTER NEW USER (Admin/Coordinator Only)" $Colors.SubHeader
+    Write-Host ""
+    
+    # Check if user is already logged in
+    if (-not $global:AuthToken) {
+        Write-Colored "You need to log in first as admin or coordinator!" $Colors.Warning
+        Write-Colored "Please use the Login option first." $Colors.Info
+        pause
+        return
+    }
+    
+    # Display current user info
+    if ($global:CurrentUser) {
+        Write-Colored "Logged in as: $($global:CurrentUser.full_name) ($($global:CurrentUser.role))" $Colors.Info
+        Write-Host ""
+    }
+    
+    # Get user details
     $email = Prompt-Input -Message "Email"
     $fullName = Prompt-Input -Message "Full Name"
     $password = Prompt-Input -Message "Password" -IsPassword $true
     $role = Read-Host "Role (volunteer/coordinator/admin) [volunteer]"
     if ([string]::IsNullOrEmpty($role)) { $role = "volunteer" }
+    
+    # Validate role
+    $validRoles = @("volunteer", "coordinator", "admin")
+    if ($validRoles -notcontains $role) {
+        Write-Colored "Invalid role. Must be one of: volunteer, coordinator, admin" $Colors.Error
+        pause
+        return
+    }
+    
+    # First, check if user exists by trying to get user list
+    Write-Colored "`nChecking if user already exists..." $Colors.Info
+    $allUsers = Invoke-ApiRequest -Method GET -Endpoint "/api/users"
+    
+    if ($allUsers -and $allUsers.users) {
+        $existingUser = $allUsers.users | Where-Object { $_.email -eq $email }
+        if ($existingUser) {
+            Write-Colored "`n❌ User with email '$email' already exists!" $Colors.Error
+            Write-Colored "   User ID: $($existingUser.id)" $Colors.Info
+            Write-Colored "   Name: $($existingUser.full_name)" $Colors.Info
+            Write-Colored "   Role: $($existingUser.role)" $Colors.Info
+            Write-Colored "`nPlease use a different email address." $Colors.Warning
+            
+            $choice = Read-Host "`nDo you want to (1) Use different email, (2) Update existing user, or (3) Cancel? [3]"
+            if ($choice -eq "1") {
+                Invoke-Register  # Recursively call with different email
+                return
+            } elseif ($choice -eq "2") {
+                # Update existing user
+                Write-Colored "Updating existing user..." $Colors.Info
+                
+                $updateBody = @{
+                    full_name = $fullName
+                    role = $role
+                }
+                
+                # Add pilot/school assignments if requested
+                if ($role -ne "admin") {
+                    $assignPilot = Read-Host "Assign to pilot? (y/n) [n]"
+                    if ($assignPilot -eq "y") {
+                        $pilotId = Prompt-Input -Message "Pilot ID (or leave empty to skip)"
+                        if ($pilotId) {
+                            $updateBody.pilot_ids = @($pilotId)
+                        }
+                    }
+                    
+                    if ($role -eq "volunteer") {
+                        $assignSchool = Read-Host "Assign to school? (y/n) [n]"
+                        if ($assignSchool -eq "y") {
+                            $schoolId = Prompt-Input -Message "School ID (or leave empty to skip)"
+                            if ($schoolId) {
+                                $updateBody.school_ids = @($schoolId)
+                            }
+                        }
+                    }
+                }
+                
+                $response = Invoke-ApiRequest -Method PUT -Endpoint "/api/users/$($existingUser.id)" -Body $updateBody
+                
+                if ($response) {
+                    Write-Colored "User updated successfully!" $Colors.Success
+                    Save-TestData @{UserId = $existingUser.id}
+                }
+                pause
+                return
+            } else {
+                Write-Colored "Registration cancelled." $Colors.Warning
+                pause
+                return
+            }
+        }
+    }
+    
+    # If we get here, user doesn't exist or we couldn't check
+    Write-Colored "Creating new user..." $Colors.Info
     
     $body = @{
         email = $email
@@ -310,11 +549,27 @@ function Invoke-Register {
         }
     }
     
+    Write-Colored "`nSending registration request..." $Colors.Info
+    Write-Colored "Request Body:" $Colors.Prompt
+    Write-Colored ($body | ConvertTo-Json -Depth 10) $Colors.Prompt
+    
     $response = Invoke-ApiRequest -Method POST -Endpoint "/api/users" -Body $body
     
     if ($response) {
-        Write-Colored "User created successfully!" $Colors.Success
-        Save-TestData @{UserId = $response.user.id}
+        # Handle different response structures
+        if ($response.user -and $response.user.id) {
+            Save-TestData @{UserId = $response.user.id}
+            Write-Colored "✅ User created successfully! User ID: $($response.user.id)" $Colors.Success
+        } elseif ($response.id) {
+            Save-TestData @{UserId = $response.id}
+            Write-Colored "✅ User created successfully! User ID: $($response.id)" $Colors.Success
+        } elseif ($response.message) {
+            Write-Colored "✅ $($response.message)" $Colors.Success
+        } else {
+            Write-Colored "✅ User created!" $Colors.Success
+        }
+    } else {
+        Write-Colored "❌ Failed to create user." $Colors.Error
     }
     
     pause
@@ -852,7 +1107,10 @@ function Show-SurveyMenu {
         @{Name="Submit Activity Survey"; Description="POST /api/survey-responses/activity/:id"},
         @{Name="Submit Student Survey"; Description="POST /api/survey-responses/student"},
         @{Name="Submit Volunteer Survey"; Description="POST /api/survey-responses/volunteer"},
-        @{Name="View Survey Responses"; Description="GET survey responses"}
+        @{Name="View Survey Responses"; Description="GET survey responses"},
+        @{Name="Bulk Assign Pre-Survey"; Description="Assign pre-survey to ALL volunteers in pilot"},
+        @{Name="Manual Individual Assignment"; Description="Assign survey to specific volunteer"},
+        @{Name="Auto-assign on Pilot Join"; Description="Auto-assign when volunteer joins pilot"}
     )
     
     do {
@@ -865,25 +1123,14 @@ function Show-SurveyMenu {
             "4" { Invoke-SubmitStudentSurvey }
             "5" { Invoke-SubmitVolunteerSurvey }
             "6" { Show-SurveyResponseMenu }
+            "7" { Invoke-AssignPreSurveyToAllVolunteers }
+            "8" { Invoke-ManualIndividualAssignment }
+            "9" { Invoke-AutoAssignOnJoin }
             "0" { return }
             default { Write-Colored "Invalid option!" $Colors.Error; pause }
         }
     } while ($true)
 }
-
-function Invoke-ListSurveyTemplates {
-    $response = Invoke-ApiRequest -Method GET -Endpoint "/api/survey-templates"
-    
-    if ($response -and $response.Count -gt 0) {
-        $saveId = Read-Host "Save first template ID to test data? (y/n)"
-        if ($saveId -eq "y") {
-            Save-TestData @{TemplateId = $response[0].id}
-        }
-    }
-    
-    pause
-}
-
 function Invoke-CreateSurveyTemplate {
     Show-Header
     Write-Colored "CREATE SURVEY TEMPLATE" $Colors.SubHeader

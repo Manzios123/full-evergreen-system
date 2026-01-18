@@ -1,4 +1,4 @@
-// backend/src/routes/phase6/activity.routes.ts - COMPLETE IMPLEMENTATION
+// backend/src/routes/phase6/activity.routes.ts - UPDATED VERSION WITH ENGAGEMENT_LEVEL VALIDATION
 import { authenticateAndAuthorize } from '../../utils/auth-helper';
 
 export async function handlePhase6ActivityRoutes(req: Request, env: any): Promise<Response | null> {
@@ -57,18 +57,6 @@ export async function handlePhase6ActivityRoutes(req: Request, env: any): Promis
           headers: { 'Content-Type': 'application/json' }
         });
       }
-      
-      // COMMENTED OUT: Wednesday validation for testing
-      // const date = new Date(body.scheduled_date);
-      // if (date.getDay() !== 3) { // 3 = Wednesday
-      //   return new Response(JSON.stringify({ 
-      //     success: false,
-      //     error: 'Scheduled date must be a Wednesday'
-      //   }), {
-      //     status: 400,
-      //     headers: { 'Content-Type': 'application/json' }
-      //   });
-      // }
       
       // Check if volunteer already has activity that week
       const weekStart = getStartOfWeek(body.scheduled_date);
@@ -170,8 +158,9 @@ export async function handlePhase6ActivityRoutes(req: Request, env: any): Promis
           INSERT INTO activities (
             id, volunteer_id, school_id, title, description,
             scheduled_date, status, pilot_id, activity_template_id,
-            assigned_by, assigned_at, assignment_notes, created_at, updated_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            assigned_by, assigned_at, assignment_notes, 
+            student_quotes, created_at, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         `)
         .bind(
           activityId,
@@ -180,12 +169,13 @@ export async function handlePhase6ActivityRoutes(req: Request, env: any): Promis
           template.name, // Use template name as title
           body.description || '',
           body.scheduled_date,
-          'draft', // Start as assigned
+          'draft', // Start as draft
           template.pilot_id, // Use pilot_id from template
           body.activity_template_id,
           user.id, // assigned_by = current user (coordinator)
           now, // assigned_at
           body.assignment_notes || '',
+          '', // student_quotes (empty initially)
           now, // created_at
           now  // updated_at
         )
@@ -449,7 +439,7 @@ export async function handlePhase6ActivityRoutes(req: Request, env: any): Promis
     }
   }
 
-  // PUT /api/activities/:id - Update activity (role-based: volunteer updates their own, coordinator updates pending)
+  // PUT /api/activities/:id - Update activity
   if (path.match(/^\/api\/activities\/[^\/]+$/) && method === 'PUT') {
     try {
       const auth = await authenticateAndAuthorize(req, env);
@@ -475,6 +465,20 @@ export async function handlePhase6ActivityRoutes(req: Request, env: any): Promis
         });
       }
       
+      // ADDED: Validate engagement_level if present
+      if (body.engagement_level !== undefined) {
+        const validLevels = ['low', 'medium', 'high'];
+        if (typeof body.engagement_level === 'string' && !validLevels.includes(body.engagement_level)) {
+          return new Response(JSON.stringify({ 
+            success: false,
+            error: 'engagement_level must be one of: low, medium, high'
+          }), {
+            status: 400,
+            headers: { 'Content-Type': 'application/json' }
+          });
+        }
+      }
+      
       // Authorization checks
       const isVolunteer = user.roles.includes('volunteer') && !user.roles.includes('coordinator') && !user.roles.includes('admin');
       const isCoordinator = user.roles.includes('coordinator');
@@ -492,10 +496,10 @@ export async function handlePhase6ActivityRoutes(req: Request, env: any): Promis
           });
         }
         
-        // Volunteers can only update certain fields
+        // Volunteers can only update certain fields for beautified form
         const allowedFields = [
-          'description', 'volunteer_notes', 'number_of_participants',
-          'engagement_level', 'actual_date', 'status'
+          'actual_date', 'number_of_participants', 'engagement_level',
+          'volunteer_notes', 'student_quotes'
         ];
         
         const invalidFields = Object.keys(body).filter(key => !allowedFields.includes(key));
@@ -507,19 +511,6 @@ export async function handlePhase6ActivityRoutes(req: Request, env: any): Promis
             status: 403,
             headers: { 'Content-Type': 'application/json' }
           });
-        }
-        
-        // Volunteers can only set status to 'completed' or 'cancelled' from 'assigned'
-        if (body.status && body.status !== existingActivity.status) {
-          if (existingActivity.status !== 'assigned' || !['completed', 'cancelled'].includes(body.status)) {
-            return new Response(JSON.stringify({ 
-              success: false,
-              error: 'Volunteer can only change status from "assigned" to "completed" or "cancelled"'
-            }), {
-              status: 403,
-              headers: { 'Content-Type': 'application/json' }
-            });
-          }
         }
       }
       
@@ -541,14 +532,13 @@ export async function handlePhase6ActivityRoutes(req: Request, env: any): Promis
           });
         }
         
-        // Coordinators can update more fields but not volunteer_id or school_id after creation
+        // Coordinators can update feedback and status
         const coordinatorAllowedFields = [
-          'title', 'description', 'scheduled_date', 'assignment_notes',
           'coordinator_feedback', 'status'
         ];
         
         const invalidFields = Object.keys(body).filter(key => !coordinatorAllowedFields.includes(key));
-        if (invalidFields.length > 0) {
+        if (invalidFields.length > 0 && !isAdmin) {
           return new Response(JSON.stringify({ 
             success: false,
             error: `Coordinator cannot update fields: ${invalidFields.join(', ')}`
@@ -563,10 +553,10 @@ export async function handlePhase6ActivityRoutes(req: Request, env: any): Promis
       const updates: string[] = [];
       const params: any[] = [];
       
+      // Allowed updates for beautified form
       const allowedUpdates = [
-        'title', 'description', 'scheduled_date', 'status',
-        'assignment_notes', 'actual_date', 'volunteer_notes',
-        'number_of_participants', 'engagement_level', 'coordinator_feedback'
+        'actual_date', 'number_of_participants', 'engagement_level',
+        'volunteer_notes', 'student_quotes', 'coordinator_feedback', 'status'
       ];
       
       Object.keys(body).forEach(key => {
@@ -636,6 +626,125 @@ export async function handlePhase6ActivityRoutes(req: Request, env: any): Promis
       return new Response(JSON.stringify({ 
         success: false,
         error: 'Failed to update activity: ' + error.message
+      }), {
+        status: 500,
+        headers: { 'Content-Type': 'application/json' }
+      });
+    }
+  }
+
+  // POST /api/activities/:id/submit - Submit activity for approval
+  if (path.match(/^\/api\/activities\/[^\/]+\/submit$/) && method === 'POST') {
+    try {
+      const auth = await authenticateAndAuthorize(req, env);
+      if (auth.errorResponse) return auth.errorResponse;
+      
+      const { user } = auth;
+      const id = path.split('/')[3]; // Extract ID from /api/activities/{id}/submit
+      
+      // Check if activity exists
+      const existingActivity = await env['evergreen0-db']
+        .prepare('SELECT * FROM activities WHERE id = ? AND deleted_at IS NULL')
+        .bind(id)
+        .first();
+      
+      if (!existingActivity) {
+        return new Response(JSON.stringify({ 
+          success: false,
+          error: 'Activity not found'
+        }), {
+          status: 404,
+          headers: { 'Content-Type': 'application/json' }
+        });
+      }
+      
+      // Authorization: Volunteer can only submit their own activities
+      if (user.roles.includes('volunteer') && !user.roles.includes('coordinator') && !user.roles.includes('admin')) {
+        if (existingActivity.volunteer_id !== user.id) {
+          return new Response(JSON.stringify({ 
+            success: false,
+            error: 'Access denied to submit this activity'
+          }), {
+            status: 403,
+            headers: { 'Content-Type': 'application/json' }
+          });
+        }
+      }
+      
+      // Coordinator can only submit activities in their pilot
+      if (user.roles.includes('coordinator') && !user.roles.includes('admin')) {
+        const userPilot = await env['evergreen0-db']
+          .prepare('SELECT pilot_id FROM user_pilots WHERE user_id = ? LIMIT 1')
+          .bind(user.id)
+          .first();
+        
+        if (!userPilot || userPilot.pilot_id !== existingActivity.pilot_id) {
+          return new Response(JSON.stringify({ 
+            success: false,
+            error: 'Access denied to submit this activity'
+          }), {
+            status: 403,
+            headers: { 'Content-Type': 'application/json' }
+          });
+        }
+      }
+      
+      // Validate activity can be submitted (must be draft status)
+      if (existingActivity.status !== 'draft') {
+        return new Response(JSON.stringify({ 
+          success: false,
+          error: `Activity cannot be submitted. Current status: ${existingActivity.status}. Only draft activities can be submitted.`
+        }), {
+          status: 400,
+          headers: { 'Content-Type': 'application/json' }
+        });
+      }
+      
+      // Update status to 'pending'
+      await env['evergreen0-db']
+        .prepare(`
+          UPDATE activities 
+          SET status = ?, updated_at = ?
+          WHERE id = ?
+        `)
+        .bind('pending', new Date().toISOString(), id)
+        .run();
+      
+      // Fetch updated activity
+      const updatedActivity = await env['evergreen0-db']
+        .prepare(`
+          SELECT 
+            a.*,
+            u.full_name as volunteer_name,
+            s.name as school_name,
+            p.name as pilot_name,
+            at.name as activity_template_name,
+            ab.full_name as assigned_by_name
+          FROM activities a
+          LEFT JOIN users u ON a.volunteer_id = u.id
+          LEFT JOIN schools s ON a.school_id = s.id
+          LEFT JOIN pilots p ON a.pilot_id = p.id
+          LEFT JOIN activity_templates at ON a.activity_template_id = at.id
+          LEFT JOIN users ab ON a.assigned_by = ab.id
+          WHERE a.id = ?
+        `)
+        .bind(id)
+        .first();
+      
+      return new Response(JSON.stringify({ 
+        success: true,
+        data: updatedActivity,
+        message: 'Activity submitted for approval successfully'
+      }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' }
+      });
+      
+    } catch (error: any) {
+      console.error('Error submitting activity:', error);
+      return new Response(JSON.stringify({ 
+        success: false,
+        error: 'Failed to submit activity: ' + error.message
       }), {
         status: 500,
         headers: { 'Content-Type': 'application/json' }
@@ -718,4 +827,3 @@ export async function handlePhase6ActivityRoutes(req: Request, env: any): Promis
 
   return null;
 }
-
